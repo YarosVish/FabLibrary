@@ -117,6 +117,11 @@ tr:hover td{background:var(--panel)}
 .welcome{max-width:640px;margin:80px auto;text-align:center;color:var(--mute);line-height:1.7}
 .welcome h2{color:var(--text)}
 .toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--line);padding:10px 16px;border-radius:10px;z-index:50}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;display:grid;place-items:center;padding:20px}
+.modalbox{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px 22px 18px;max-width:440px;text-align:center}
+.modalbox h2{margin:0 0 8px;font-size:18px;color:var(--text)}
+.modalbox p{color:var(--mute);line-height:1.55;margin:0}
+.modalbox .btns{display:flex;gap:8px;justify-content:center;margin-top:16px}
 .card,.wcard{cursor:default}
 .card .t{cursor:pointer}
 .links{display:flex;gap:10px;flex-wrap:wrap;margin-top:4px}
@@ -146,5 +151,12 @@ a[data-open]{cursor:pointer}
 .cpin.on{color:#f5c542;opacity:1}
 .cdel:hover{color:#ff6b6b;opacity:1}
 
+.frow select{padding:5px 8px}
+.drive-drop{min-width:320px;max-width:380px;padding:8px}
+.drive-drop label{align-items:flex-start;line-height:1.35}
+.drive-drop input{display:block;width:calc(100% - 20px);margin:4px 10px;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:7px 8px;font:inherit}
+.drive-drop .hint{color:var(--dim);font-size:12px}
+.drive-drop .err{color:#f87171;font-size:12px}
+.drive-drop button:disabled{opacity:.45;cursor:default}
 .langrow{display:flex;align-items:center;gap:8px}
 .langrow select{background:var(--panel2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:5px 8px;font:inherit}

@@ -55,7 +55,7 @@ async function syncQuixel(ctx) {
   for (const id of [...map.keys()]) if (!res.has(id)) map.delete(id); // убран из аккаунта
   for (const [id, r] of acq) map.get(id).res = r;
 
-  const save = () => ctx.writeJSON('quixel.json', { updated: new Date().toISOString().slice(0, 10), items: [...map.values()] });
+  const save = () => ctx.writeJSON('quixel.json', { updated: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString(), items: [...map.values()] });
   const need = [...map.values()].filter(i => i.pending).map(i => i.qid);
   let authFail = 0;
   for (let i = 0; i < need.length; i += 160) {

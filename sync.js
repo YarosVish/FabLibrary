@@ -30,9 +30,18 @@ const LOGIN = {
   },
 };
 
+const UE = require('./ui/ue');
 const today = () => new Date().toISOString().slice(0, 10);
-const ueList = (formats) => [...new Set((formats || []).flatMap(f => ((f.technicalSpecs || {}).unrealEngineEngineVersions || [])).map(v => String(v).replace(/^UE_/, '')))]
-  .sort((a, b) => a.split('.').map(Number).reduce((s, x, i) => s || x - b.split('.').map(Number)[i], 0));
+const stampDoc = (doc) => ({ ...doc, updated: today(), updatedAt: new Date().toISOString() });
+// Версии движка приходят как «5.4», «UE_5_10» или «UE 5.6». Пустой список и «поля не было» — разные случаи:
+// если поля не было, старые сохранённые версии не затираем.
+function takeUe(obj) {
+  if (!obj || !obj.fmt) return obj;
+  const info = UE.fromFormats(obj.fmt);
+  delete obj.fmt;
+  if (info.seen) { obj.ue = info.ue; obj.ueChecked = new Date().toISOString(); }
+  return obj;
+}
 
 // ---------- Библиотека Fab ----------
 async function syncLibrary(ctx) {
@@ -48,27 +57,78 @@ async function syncLibrary(ctx) {
         lt: L.listingType, live: L.isActiveInLive !== false,
         f: (L.assetFormats || []).map(f => (f.assetFormatType || {}).code), fmt: L.assetFormats, img: pickImg(L.thumbnails, 320) }; }) };`, url);
     if (r.err) throw new Error('Fab вернул ошибку ' + r.err + ' при чтении библиотеки');
-    for (const it of r.items) { it.ue = ueList(it.fmt); delete it.fmt; ents.push(it); }
+    for (const it of r.items || []) { takeUe(it); ents.push(it); }
     url = r.next;
     if (++page % 5 === 0) ctx.P('library', `Библиотека: получено ${ents.length}`);
   }
-  // подробности (категория, теги) — только для новых паков
+  const byId = new Map(ents.filter(e => e.id).map(e => [e.id, e]));
+  // подробности (категория, теги) — только для новых паков.
+  // Версии движка: если список библиотеки их не прислал, читаем карточку плагина.
+  // Иначе новая версия UE (5.10 и дальше) не появится в фильтре без правки кода.
   const need = ents.filter(e => e.id && !(prevMap.get(e.id) || {}).c && !(prevMap.get(e.id) || {}).detailTried);
-  for (let i = 0; i < need.length; i += 40) {
-    const chunk = need.slice(i, i + 40).map(e => ({ id: e.id, eid: e.eid }));
-    const det = await ctx.run(`return await pool(A, 5, async (e) => {
+  const detailIds = new Set(need.map(e => e.id));
+  const needUe = ents.filter(e => e.id && UE.GATED.has(e.lt) && !e.ueChecked && !detailIds.has(e.id));
+  const DETAIL = `return await pool(A, 5, async (e) => {
       let j = await getJSON('/i/listings/' + e.id); let L = j;
-      if (j.__status) { const a = await getJSON('/i/library/assets/' + e.eid); L = a.__status ? null : a.listing; }
+      if (j.__status) {
+        if (!e.eid) return { id: e.id, missing: true };
+        const a = await getJSON('/i/library/assets/' + e.eid); L = a.__status ? null : a.listing;
+      }
       if (!L) return { id: e.id, missing: true };
-      return { id: e.id, c: (L.category || {}).path || '', tags: (L.tags || []).map(t => t.name).slice(0, 12).join(', '), free: !!L.isFree,
-        img: pickImg(L.thumbnails, 320) || pickImg(L.medias, 320) };
-    });`, chunk);
-    for (const d of det) if (d) prevMap.set(d.id, { ...(prevMap.get(d.id) || {}), ...d, detailTried: true });
+      const ueRaw = []; let ueSeen = false;
+      const keys = ['unrealEngineEngineVersions', 'unrealEngineVersions', 'compatibleEngineVersions', 'engineVersions'];
+      for (const f of (L.assetFormats || [])) {
+        const specs = f.technicalSpecs || {};
+        for (const k of keys) {
+          if (!Object.prototype.hasOwnProperty.call(specs, k)) continue;
+          ueSeen = true;
+          if (Array.isArray(specs[k])) for (const v of specs[k]) ueRaw.push(String(v));
+        }
+      }
+      if (e.lite) return { id: e.id, ueSeen, ueRaw };
+      return { id: e.id, c: (L.category || {}).path || '', tags: (L.tags || []).map(t => (t && t.name) || t).filter(Boolean).slice(0, 12).join(', '), free: !!L.isFree,
+        img: pickImg(L.thumbnails, 320) || pickImg(L.medias, 320), ueSeen, ueRaw };
+    });`;
+  const applyDet = (d, lite) => {
+    if (!d || !d.id) return;
+    const p = prevMap.get(d.id) || {};
+    const e = byId.get(d.id);
+    const extra = {};
+    if (!lite) extra.detailTried = true;
+    if (!lite && !d.missing) {
+      extra.c = d.c || '';
+      extra.tags = d.tags || '';
+      extra.free = !!d.free;
+      if (d.img) extra.img = d.img;
+    }
+    if (d.ueSeen) {
+      extra.ue = UE.versionsOf(d.ueRaw);
+      extra.ueChecked = new Date().toISOString();
+      if (e) { e.ue = extra.ue; e.ueChecked = extra.ueChecked; }
+    }
+    prevMap.set(d.id, { ...p, ...extra });
+  };
+  for (let i = 0; i < need.length; i += 40) {
+    const chunk = need.slice(i, i + 40).map(e => ({ id: e.id, eid: e.eid || '', lite: false }));
+    const det = await ctx.run(DETAIL, chunk);
+    for (const d of det || []) applyDet(d, false);
     ctx.P('library', `Подробности новых паков: ${Math.min(i + 40, need.length)} из ${need.length}`);
   }
-  const items = ents.filter(e => e.id).map(e => { const p = prevMap.get(e.id) || {}; return { ...p, ...e, img: e.img || p.img || '' }; });
-  const added = items.filter(i => !prev.items.some(p => p.id === i.id)).length;
-  ctx.writeJSON('library.json', { updated: today(), items });
+  for (let i = 0; i < needUe.length; i += 40) {
+    const chunk = needUe.slice(i, i + 40).map(e => ({ id: e.id, eid: e.eid || '', lite: true }));
+    const det = await ctx.run(DETAIL, chunk);
+    for (const d of det || []) applyDet(d, true);
+    ctx.P('library', `Версии движка: ${Math.min(i + 40, needUe.length)} из ${needUe.length}`);
+  }
+  const items = ents.filter(e => e.id).map(e => {
+    const p = prevMap.get(e.id) || {};
+    const merged = { ...p, ...e, img: e.img || p.img || '' };
+    // Список без поля версий не должен стирать уже записанные ue.
+    if (!e.ueChecked && p.ue && p.ue.length) { merged.ue = p.ue; merged.ueChecked = p.ueChecked || ''; }
+    return merged;
+  });
+  const added = items.filter(i => !(prev.items || []).some(p => p.id === i.id)).length;
+  ctx.writeJSON('library.json', stampDoc({ items }));
   return { items, added };
 }
 
@@ -95,7 +155,7 @@ async function syncPurchases(ctx) {
   for (const o of refunds) totals[o.cur] = (totals[o.cur] || 0) - o.total;
   const items = [];
   for (const o of paid) { const sum = o.items.reduce((s, i) => s + i.a, 0) || 1; for (const i of o.items) items.push({ d: o.d, t: i.t, amt: Math.round(o.total * i.a / sum * 100) / 100, cur: o.cur }); }
-  const out = { updated: today(), totals, byYear, paidOrders: paid.length, refunds: refunds.map(o => ({ d: o.d, total: o.total, cur: o.cur, items: o.items.map(i => i.t) })), items };
+  const out = stampDoc({ totals, byYear, paidOrders: paid.length, refunds: refunds.map(o => ({ d: o.d, total: o.total, cur: o.cur, items: o.items.map(i => i.t) })), items });
   ctx.writeJSON('purchases.json', out);
   return out;
 }
@@ -103,7 +163,7 @@ async function syncPurchases(ctx) {
 // ---------- Вишлист ----------
 const DETAIL_TO_WISH = `const toWish = (L, id) => { const sp = L.startingPrice || {}; const lic = (L.licenses || []).find(l => l.slug === 'personal') || (L.licenses || [])[0] || {};
   return { id, t: L.title, s: (L.user || {}).sellerName || '', c: (L.category || {}).path || '', lt: L.listingType, tags: (L.tags || []).map(t => t.name || t).slice(0, 10).join(', '),
-    f: (L.assetFormats || []).map(a => (a.assetFormatType || {}).code), img: pickImg(L.thumbnails, 320), free: !!L.isFree,
+    f: (L.assetFormats || []).map(a => (a.assetFormatType || {}).code), fmt: L.assetFormats, img: pickImg(L.thumbnails, 320), free: !!L.isFree,
     cur: sp.currencyCode || '', price: sp.price ?? null, dp: sp.discountedPrice ?? null, pct: sp.effectiveDiscountPercentage ?? null,
     end: (sp.discountEndDate || '').slice(0, 10) || null, low: sp.lowestPriorPrice ?? null, offer: lic.offerId || null }; };`;
 
@@ -116,10 +176,10 @@ async function syncWishlist(ctx) {
   while (url) {
     const r = await ctx.run(`const j = await getJSON(A); if (j.__status) return { err: j.__status };
       return { next: j.next, items: (j.results || []).map(x => ({ id: x.uid, t: x.title, s: (x.user || {}).sellerName || '', c: (x.category || {}).path || '', lt: x.listingType,
-        tags: (x.tags || []).map(t => t.name || t).slice(0, 10).join(', '), f: (x.assetFormats || []).map(a => (a.assetFormatType || {}).code),
+        tags: (x.tags || []).map(t => t.name || t).slice(0, 10).join(', '), f: (x.assetFormats || []).map(a => (a.assetFormatType || {}).code), fmt: x.assetFormats,
         img: pickImg(x.thumbnails, 320), free: !!x.isFree, offer: (x.startingPrice || {}).offerId || null })) };`, url);
     if (r.err) break;
-    official.push(...r.items);
+    for (const it of r.items || []) official.push(takeUe(it));
     url = r.next;
   }
   ctx.P('wish', `Официальный вишлист: ${official.length}`);
@@ -140,7 +200,7 @@ async function syncWishlist(ctx) {
   const extraItems = [];
   for (let i = 0; i < extra.length; i += 40) {
     const r = await ctx.run(`${DETAIL_TO_WISH} return await pool(A, 5, async (id) => { const L = await getJSON('/i/listings/' + id); if (L.__status) return { id, missing: L.__status === 404, t: '' }; return toWish(L, id); });`, extra.slice(i, i + 40));
-    extraItems.push(...r.filter(Boolean).map(x => ({ ...x, src: ['user'] })));
+    extraItems.push(...r.filter(Boolean).map(x => ({ ...takeUe(x), src: ['user'] })));
     ctx.P('wish', `Свои добавленные: ${Math.min(i + 40, extra.length)} из ${extra.length}`);
   }
   const all = [...official, ...extraItems];
@@ -160,7 +220,7 @@ async function syncWishlist(ctx) {
     return { ...x, hist: h, minSeen: h.length ? Math.min(...h.map(p => p[1])) : null, added: (user.wish.add[x.id] || {}).added || x.added || '' };
   });
   ctx.writeJSON('wish-history.json', hist);
-  const out = { updated: d, items, ownedRemoved: [...owned] };
+  const out = stampDoc({ items, ownedRemoved: [...owned] });
   ctx.writeJSON('wishlist.json', out);
   return { items, onSale: items.filter(i => i.pct).length };
 }
@@ -173,6 +233,7 @@ async function addWish(ctx, url) {
     const st = await getJSON('/i/users/me/listings-states?listing_ids=' + A); const own = Array.isArray(st) && st[0] && st[0].acquired;
     return { ...toWish(L, A), owned: !!own };`, id);
   if (r.err) throw new Error(r.err === 404 ? 'Такого пака на Fab нет (возможно, удалён)' : 'Fab вернул ошибку ' + r.err);
+  takeUe(r);
   const hist = ctx.readJSON('wish-history.json', {});
   const np = r.pct ? r.dp : r.price;
   if (np != null) hist[id] = [...(hist[id] || []).filter(h => h[0] !== today()), [today(), np]];
@@ -209,7 +270,7 @@ async function syncFabMegascans(ctx) {
     if ((i / 24) % 20 === 0) ctx.P('quixel', `Проверка, какие Megascans уже твои: ${Math.min(i + 24, need.length)} из ${need.length}`);
   }
   for (const it of items) if (it.own === undefined) it.own = own.has(it.id);
-  ctx.writeJSON('megascans-fab.json', { updated: today(), items });
+  ctx.writeJSON('megascans-fab.json', stampDoc({ items }));
   return { items };
 }
 
@@ -225,9 +286,9 @@ async function syncMegascanIds(ctx) {
       return [id, null]; });`, chunk);
     const map = new Map(r.filter(Boolean));
     for (const it of data.items) if (map.has(it.id)) { it.qidTried = true; it.qidV = 2; if (map.get(it.id)) it.qid = map.get(it.id); }
-    if ((i / 60) % 5 === 0) { ctx.writeJSON('megascans-fab.json', data); ctx.P('quixel', `Quixel-ID: ${Math.min(i + 60, need.length)} из ${need.length}`); }
+    if ((i / 60) % 5 === 0) { ctx.writeJSON('megascans-fab.json', stampDoc(data)); ctx.P('quixel', `Quixel-ID: ${Math.min(i + 60, need.length)} из ${need.length}`); }
   }
-  ctx.writeJSON('megascans-fab.json', data);
+  ctx.writeJSON('megascans-fab.json', stampDoc(data));
   return { withId: data.items.filter(i => i.qid).length };
 }
 

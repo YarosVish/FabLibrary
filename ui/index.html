@@ -33,6 +33,24 @@
           <button data-sync="quixel">Только Quixel</button>
         </div>
       </div>
+      <div class="menu" id="driveMenu">
+        <button class="btn" id="driveBtn" title="Синхронизация через Google Диск">Диск</button>
+        <div class="drop drive-drop">
+          <label id="driveState">Не подключено</label>
+          <label id="driveWhen">Последняя синхронизация: ещё не было</label>
+          <label id="drivePath" class="hint" hidden></label>
+          <label id="driveErr" class="err" hidden></label>
+          <button id="driveSyncBtn">Синхронизировать сейчас</button>
+          <button id="driveFolderBtn">Указать папку Google Диска…</button>
+          <label class="hint">или вход через API Google</label>
+          <input id="driveClientId" placeholder="Client ID из Google Cloud" autocomplete="off" spellcheck="false">
+          <input id="driveClientSecret" type="password" placeholder="Секрет клиента, если есть" autocomplete="off">
+          <label id="driveSecretHint" class="hint" hidden>Секрет клиента сохранён на этом компьютере</label>
+          <button id="driveApiBtn">Войти через Google</button>
+          <label><input type="checkbox" id="driveAuto" checked> Подтягивать при запуске и отправлять после обновления</label>
+          <button id="driveOffBtn">Отключить Google Диск</button>
+        </div>
+      </div>
       <div class="menu" id="profMenu">
         <button class="btn" id="profBtn">☰</button>
         <div class="drop">
@@ -41,7 +59,9 @@
           <label><input type="checkbox" id="autoWish"> Обновлять цены вишлиста при запуске</label>
           <button id="exportBtn">Экспорт текущего списка в CSV</button>
           <button id="folderBtn">Открыть папку с данными</button>
+          <button id="shortcutBtn" hidden>Создать ярлык на рабочем столе</button>
           <button id="logoutBtn">Выйти и сменить аккаунт</button>
+          <label id="appVer" class="hint"></label>
         </div>
       </div>
     </div>
@@ -68,8 +88,16 @@
   <button class="btn morebtn" id="more" hidden>Показать ещё</button>
   <div class="note" id="note"></div>
 </main>
+<div class="modal" id="shortcutAsk" hidden>
+  <div class="modalbox">
+    <h2>Создать ярлык на рабочем столе?</h2>
+    <p>На рабочем столе появится ярлык «Fab Library». Он запускает приложение так же, как файл «Запуск.bat»: сначала проверка Node и Electron, потом само окно.</p>
+    <div class="btns"><button class="btn on" id="shortcutYes">Да</button><button class="btn" id="shortcutNo">Нет</button></div>
+  </div>
+</div>
 <div class="toast" id="toast" hidden></div>
 <script src="i18n.js"></script>
+<script src="ue.js"></script>
 <script src="classify.js"></script>
 <script src="app.js"></script>
 </body>
