@@ -11,3 +11,8 @@ wishlist.json
 quixel.json
 megascans-fab.json
 user.json
+# локальная настройка Google Диска (токены и client secret) — не в репозиторий
+drive.json
+drive-tokens.json
+shortcut.json
+*.bak

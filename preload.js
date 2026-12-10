@@ -15,4 +15,13 @@ contextBridge.exposeInMainWorld('api', {
   onChanged: (cb) => ipcRenderer.on('data:changed', (e, d) => cb(d)),
   setLang: (l) => ipcRenderer.invoke('lang:set', l),
   onProfile: (cb) => ipcRenderer.on('profile', (e, d) => cb(d)),
+  driveStatus: () => ipcRenderer.invoke('drive:status'),
+  drivePickFolder: () => ipcRenderer.invoke('drive:pick-folder'),
+  driveConnectApi: (cfg) => ipcRenderer.invoke('drive:connect-api', cfg),
+  driveDisconnect: () => ipcRenderer.invoke('drive:disconnect'),
+  driveSync: () => ipcRenderer.invoke('drive:sync'),
+  driveSetAuto: (v) => ipcRenderer.invoke('drive:auto', v),
+  onDrive: (cb) => ipcRenderer.on('drive:status', (e, d) => cb(d)),
+  shortcutAnswer: (yes) => ipcRenderer.invoke('shortcut:answer', !!yes),
+  shortcutToggle: () => ipcRenderer.invoke('shortcut:toggle'),
 });

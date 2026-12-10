@@ -3,8 +3,13 @@
 const { app, BrowserWindow, ipcMain, session, protocol, net, shell, dialog, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { spawnSync } = require('child_process');
 const sync = require('./sync');
+const merge = require('./merge');
+const shortcut = require('./shortcut');
+const { createDrive } = require('./drive');
 const I18N = require('./ui/i18n.js');
+const APP_VERSION = require('./package.json').version;
 
 const PART = 'persist:fablibrary';
 const ROOT = () => path.join(app.getPath('userData'), 'profiles');
@@ -33,13 +38,15 @@ function setProfile(id, name) { qxIndex = null;
   watchCustom();
 }
 // Подборки (custom-filters.json) может дописывать Claude или сам пользователь — следим за файлом и обновляем окно.
-let customWatch = null, customTimer = null;
+let customWatch = null, customTimer = null, watchHold = 0;
+function holdWatch() { watchHold++; }
+function releaseWatch() { setTimeout(() => { watchHold = Math.max(0, watchHold - 1); }, 600); }
 function watchCustom() {
   if (customWatch) { try { customWatch.close(); } catch (e) {} customWatch = null; }
   if (!profile) return;
   try {
     customWatch = fs.watch(profile.dir, (ev, name) => {
-      if (name !== 'custom-filters.json') return;
+      if (name !== 'custom-filters.json' || watchHold) return;
       clearTimeout(customTimer); customTimer = setTimeout(() => send('data:changed', 'custom'), 400);
     });
   } catch (e) { /* не критично */ }
@@ -168,7 +175,18 @@ const safe = (s) => String(s).replace(/[^a-zA-Z0-9_-]/g, '_');
 
 // ---------- синхронизация ----------
 let syncing = false;
-async function doSync(what) {
+const drive = createDrive({
+  userData: () => app.getPath('userData'),
+  getProfile: () => profile,
+  send,
+  dialog,
+  shell,
+  isCatalogSyncing: () => syncing,
+  holdWatch,
+  releaseWatch,
+  progress: (msg) => send('sync:progress', { stage: 'drive', msg }),
+});
+async function doSyncInner(what) {
   if (syncing) return { error: 'Обновление уже идёт' };
   syncing = true;
   const log = [];
@@ -218,6 +236,51 @@ async function doSync(what) {
     return { error: String(e.message || e), log };
   } finally { syncing = false; }
 }
+function shortcutFile() { return path.join(app.getPath('userData'), 'shortcut.json'); }
+function shortcutLink() { return path.join(app.getPath('desktop'), shortcut.LINK_NAME); }
+function shortcutStatus() {
+  const st = shortcut.readState(shortcutFile());
+  const supported = process.platform === 'win32';
+  let exists = false;
+  if (supported) { try { exists = fs.existsSync(shortcutLink()); } catch (e) { exists = false; } }
+  return { supported, asked: !!st.asked, exists };
+}
+function shortcutCreate() {
+  if (process.platform !== 'win32') return { ...shortcutStatus(), error: 'Ярлык создаётся только в Windows' };
+  const spec = shortcut.planLaunch(__dirname, { isPackaged: app.isPackaged, execPath: process.execPath });
+  const lnk = shortcutLink();
+  try {
+    fs.mkdirSync(path.dirname(lnk), { recursive: true });
+    shortcut.createShortcut(lnk, spec, {
+      writeLink: (file, options) => shell.writeShortcutLink(file, 'replace', options),
+      powershell: (script) => {
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', shortcut.encodePowershell(script)], { windowsHide: true, timeout: 20000 });
+        return r.status === 0 && fs.existsSync(lnk);
+      },
+    });
+  } catch (e) {
+    return { ...shortcutStatus(), error: String(e.message || e) };
+  }
+  if (!fs.existsSync(lnk)) return { ...shortcutStatus(), error: 'Не удалось создать ярлык' };
+  return shortcutStatus();
+}
+async function shortcutRemove() {
+  if (process.platform !== 'win32') return shortcutStatus();
+  const lnk = shortcutLink();
+  if (!fs.existsSync(lnk)) return shortcutStatus();
+  try { await shell.trashItem(lnk); }
+  catch (e) { try { fs.unlinkSync(lnk); } catch (err) { return { ...shortcutStatus(), error: 'Не удалось убрать ярлык' }; } }
+  return shortcutStatus();
+}
+async function doSync(what) {
+  const result = await doSyncInner(what);
+  if (result && result.ok && drive.status().connected && drive.status().auto) {
+    const d = await drive.reconcile('update');
+    if (d && d.error) result.log.push('Google Диск: ' + d.error);
+    else result.log.push('Google Диск: синхронизировано');
+  }
+  return result;
+}
 
 // ---------- IPC ----------
 // Принимаем вызовы только от главного окна приложения (не от сайтов во вспомогательных окнах).
@@ -226,8 +289,11 @@ const handle = (ch, fn) => ipcMain.handle(ch, (e, ...a) => {
   return fn(e, ...a);
 });
 handle('data:get', () => {
-  if (!profile) return { profile: null };
+  if (!profile) return { profile: null, version: APP_VERSION, drive: drive.status(), shortcut: shortcutStatus() };
   return {
+    version: APP_VERSION,
+    drive: drive.status(),
+    shortcut: shortcutStatus(),
     profile: { id: profile.id, name: profile.name },
     library: readJSON('library.json', { items: [] }),
     purchases: readJSON('purchases.json', null),
@@ -239,11 +305,55 @@ handle('data:get', () => {
     custom: readJSON('custom-filters.json', { version: 1, items: [] }),
   };
 });
-handle('user:save', (e, user) => { if (profile) writeJSON('user.json', user); return true; });
+handle('user:save', (e, user) => {
+  if (!profile) return false;
+  writeJSON('user.json', merge.stampUser(readJSON('user.json', null), user));
+  drive.schedule(['user.json']);
+  return true;
+});
 handle('lang:set', (e, l) => { I18N.setLang(String(l || 'ru')); return true; });
-handle('custom:save', (e, c) => { if (profile) writeJSON('custom-filters.json', c); return true; });
+handle('custom:save', (e, c) => {
+  if (!profile) return false;
+  writeJSON('custom-filters.json', merge.stampCustom(readJSON('custom-filters.json', null), c));
+  drive.schedule(['custom-filters.json']);
+  return true;
+});
 handle('settings:save', (e, s) => { if (profile) writeJSON('settings.json', s); return true; });
 handle('sync:run', (e, what) => doSync(what || 'all'));
+handle('drive:status', () => drive.status());
+const driveResult = (reason, r) => ({ ...drive.status(), error: (r && r.error) || '', justFinished: true, changed: !!(r && r.changed), pulled: !!(r && r.pulled), pushed: !!(r && r.pushed), reason });
+handle('drive:pick-folder', async () => {
+  try {
+    const picked = await drive.pickFolder(mainWin);
+    if (picked && picked.canceled) return drive.status();
+    return driveResult('connect', await drive.reconcile('connect'));
+  } catch (err) { return { ...drive.status(), error: String(err.message || err) }; }
+});
+handle('drive:connect-api', async (e, cfg) => {
+  try {
+    await drive.connectApi(mainWin, cfg || {});
+    return driveResult('connect', await drive.reconcile('connect'));
+  } catch (err) { return { ...drive.status(), error: String(err.message || err) }; }
+});
+handle('drive:disconnect', () => drive.disconnect());
+handle('drive:sync', async () => driveResult('manual', await drive.reconcile('manual')));
+handle('drive:auto', (e, v) => drive.setAuto(!!v));
+handle('shortcut:answer', (e, yes) => {
+  shortcut.writeState(shortcutFile(), { asked: true, wanted: !!yes });
+  if (!yes) return shortcutStatus();
+  return shortcutCreate();
+});
+handle('shortcut:toggle', async () => {
+  const cur = shortcutStatus();
+  if (!cur.supported) return { ...cur, error: 'Ярлык создаётся только в Windows' };
+  if (cur.exists) {
+    const r = await shortcutRemove();
+    shortcut.writeState(shortcutFile(), { asked: true, wanted: false });
+    return r.error ? r : shortcutStatus();
+  }
+  shortcut.writeState(shortcutFile(), { asked: true, wanted: true });
+  return shortcutCreate();
+});
 handle('wish:add', async (e, url) => {
   try {
     const me = await ensureLogin('fab');
@@ -295,7 +405,9 @@ app.whenReady().then(() => {
   watchCustom();
   createMain();
   // Автообновление цен вишлиста при запуске (если включено в настройках и прошло больше суток).
-  mainWin.webContents.once('did-finish-load', () => {
+  mainWin.webContents.once('did-finish-load', async () => {
+    const st = drive.status();
+    if (profile && st.connected && st.auto) await drive.reconcile('startup');
     if (!profile) return;
     const s = readJSON('settings.json', {});
     if (s.autoWish && (!s.lastSync || Date.now() - new Date(s.lastSync) > 20 * 3600 * 1000)) setTimeout(() => doSync('wish'), 4000);

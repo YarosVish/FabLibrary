@@ -78,11 +78,13 @@ function buildLibrary(lib, purchases) {
   const items = lib.items.map(x => {
     const fm = new Set(x.f || []);
     const pv = paid.get(x.id);
-    const it = { ...x, k: x.id, ty: ptype(x), st: style(x), se: settingsOf(x), mh: metahuman(x),
+    const ue = (typeof UE !== 'undefined' ? UE.versionsOf(x.ue || []) : (x.ue || []));
+    const it = { ...x, ue, k: x.id, ty: ptype(x), st: style(x), se: settingsOf(x), mh: metahuman(x),
       o: pv ? 'Куплено' : (/Quixel/.test(x.s || '') ? 'Quixel' : 'Бесплатно'), pd: pv ? pv.d : '', paidAmt: pv ? pv.amt : null, paidCur: pv ? pv.cur : '',
       en: [...fm].some(f => ENGINE.has(f)) ? 'В движок' : (fm.size ? 'Только файлом' : ''),
       link: 'https://www.fab.com/listings/' + x.id };
-    if (['tool-and-plugin', 'game-system', 'game-template'].includes(x.lt)) it.uf = (x.ue || []).length ? ((x.ue || []).includes(window.LATEST_UE) ? 'Есть ' + window.LATEST_UE : 'Нет ' + window.LATEST_UE) : 'Версия не указана';
+    const latest = window.LATEST_UE || '';
+    if (latest && ['tool-and-plugin', 'game-system', 'game-template'].includes(x.lt)) it.uf = ue.length ? (ue.includes(latest) ? 'Есть ' + latest : 'Нет ' + latest) : 'Версия не указана';
     return it;
   });
   // старые покупки Unreal Marketplace, которых нет на Fab

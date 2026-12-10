@@ -1,5 +1,5 @@
 // Интерфейс Fab Library. Данные приходят из main-процесса (window.api), превью — по протоколу thumb://.
-window.LATEST_UE = '5.8';
+window.LATEST_UE = '';
 // язык: сохранённый выбор или язык системы
 let LANG = 'ru'; try { LANG = localStorage.getItem('lang') || I18N.detect(); } catch (e) { LANG = I18N.detect(); }
 I18N.setLang(LANG);
@@ -20,7 +20,7 @@ const MH_ORDER = ['Готовые персонажи', 'Волосы и грум
 
 // ---------- состояние вкладок ----------
 const S = {};
-function tabState(t) { return S[t] || (S[t] = { q: '', f: {}, sort: CFG[t].sorts[0][0], view: 'grid', onlyFav: false, shown: 0, coll: null }); }
+function tabState(t) { return S[t] || (S[t] = { q: '', f: {}, sort: CFG[t].sorts[0][0], view: 'grid', onlyFav: false, shown: 0, coll: null, ue: '', ueMode: 'ge' }); }
 
 // ---------- подборки (custom-filters.json) ----------
 // Видны только закреплённые и свежие (до 3 шт., за последние 3 дня); остальная история — в свёрнутой панели «Все подборки».
@@ -69,7 +69,7 @@ const CFG = {
       { key: 'st', label: 'Стиль', vals: ['Реализм', 'Стилизация', 'Low poly'] },
       { key: 'se', label: 'Сеттинг', multi: true, vals: SETTINGS.map(s => s[0]) },
       { key: 'en', label: 'Формат', vals: ['В движок', 'Только файлом'] },
-      { key: 'uf', label: 'UE ' + LATEST_UE, vals: ['Есть ' + LATEST_UE, 'Нет ' + LATEST_UE, 'Версия не указана'] },
+      { key: 'uf', label: 'Поддержка UE', vals: LATEST_UE ? ['Есть ' + LATEST_UE, 'Нет ' + LATEST_UE, 'Версия не указана'] : [] },
     ],
     sorts: [['ty', 'По типу'], ['new', 'Недавно добавленные'], ['t', 'По названию'], ['pd', 'Сначала новые покупки'], ['s', 'По автору'], ['fav', 'Сначала избранные']],
     sortFn: (by) => (a, b) => {
@@ -244,6 +244,7 @@ function matches(it, st, skip) {
   if (st.onlyFav && !USER.fav.includes(it.k)) return false;
   if (st.coll) { const c = (CUST.items || []).find(x => x.id === st.coll); if (c && !inColl(c, it)) return false; }
   if (st.q) { const s = cfg.search(it).toLowerCase(); for (const w of st.q.split(/\s+/)) if (w && !s.includes(w)) return false; }
+  if ((TAB === 'lib' || TAB === 'wish') && !UE.passesUe(it, st.ue, st.ueMode || 'ge')) return false;
   for (const g of cfg.groups()) {
     if (g.key === skip) continue;
     const sel = st.f[g.key]; if (!sel || !sel.size) continue;
@@ -252,8 +253,25 @@ function matches(it, st, skip) {
   }
   return true;
 }
+function renderUeFilter(all, st) {
+  if (TAB !== 'lib' && TAB !== 'wish') return;
+  const vers = UE.collectVersions(all);
+  if (TAB === 'wish' && !vers.length && !st.ue) return;
+  const opts = [''].concat(vers);
+  if (st.ue && !vers.includes(st.ue)) opts.push(st.ue);
+  const row = document.createElement('div');
+  row.className = 'frow';
+  const title = tr('Плагины без этой версии скрываются, остальные ассеты остаются');
+  row.innerHTML = `<span class="flab">${esc(tr('Версия движка'))}</span><select id="ueVer" aria-label="${esc(tr('Версия движка'))}" title="${esc(title)}">`
+    + opts.map(v => `<option value="${esc(v)}"${st.ue === v ? ' selected' : ''}>${esc(v ? ('UE ' + v) : tr('Любая'))}</option>`).join('')
+    + `</select><select id="ueMode" aria-label="${esc(tr('Эта или новее'))}"${st.ue ? '' : ' disabled'}>`
+    + `<option value="ge"${st.ueMode !== 'eq' ? ' selected' : ''}>${esc(tr('Эта или новее'))}</option>`
+    + `<option value="eq"${st.ueMode === 'eq' ? ' selected' : ''}>${esc(tr('Только эта'))}</option></select>`;
+  $('filters').appendChild(row);
+}
 function renderFilters(all, st) {
   const box = $('filters'); box.innerHTML = '';
+  renderUeFilter(all, st);
   for (const g of CFG[TAB].groups()) {
     if (g.dependsOn && !(st.f[g.dependsOn] && st.f[g.dependsOn].size)) continue;
     const counts = new Map();
@@ -279,7 +297,7 @@ function render(keepScroll) {
   renderFilters(all, st);
   $('summary').innerHTML = cfg.summary(all).map(([v, k]) => `<div class="stat"><div class="v">${v}</div><div class="k">${esc(tr(k))}</div></div>`).join('');
   $('count').textContent = tr('Найдено: {n}', { n: fmt(current.length) });
-  $('reset').hidden = !(st.q || st.onlyFav || st.coll || Object.values(st.f).some(s => s.size));
+  $('reset').hidden = !(st.q || st.onlyFav || st.coll || st.ue || Object.values(st.f).some(s => s.size));
   $('favn').textContent = USER.fav.length;
   $('favbtn').classList.toggle('on', st.onlyFav);
   $('favbtn').hidden = TAB === 'wish';
@@ -312,7 +330,7 @@ let qt; $('q').addEventListener('input', e => { clearTimeout(qt); qt = setTimeou
 $('sort').onchange = e => { tabState(TAB).sort = e.target.value; render(); };
 $('view').onclick = () => { const st = tabState(TAB); st.view = st.view === 'grid' ? 'table' : 'grid'; render(); };
 $('favbtn').onclick = () => { const st = tabState(TAB); st.onlyFav = !st.onlyFav; render(); };
-$('reset').onclick = () => { const st = tabState(TAB); st.q = ''; st.f = {}; st.onlyFav = false; st.coll = null; $('q').value = ''; render(); };
+$('reset').onclick = () => { const st = tabState(TAB); st.q = ''; st.f = {}; st.onlyFav = false; st.coll = null; st.ue = ''; st.ueMode = 'ge'; $('q').value = ''; render(); };
 $('more').onclick = more;
 const collClick = async (e) => {
   let el;
@@ -327,6 +345,11 @@ $('cpanel').addEventListener('click', collClick);
 $('cclose').onclick = () => { $('cpanel').hidden = true; render(true); };
 $('cq').addEventListener('input', () => render(true));
 window.addEventListener('scroll', () => { const m = $('more'); if (!m.hidden && m.getBoundingClientRect().top < innerHeight + 600) more(); }, { passive: true });
+$('filters').addEventListener('change', e => {
+  const st = tabState(TAB);
+  if (e.target.id === 'ueVer') { st.ue = e.target.value; render(); }
+  else if (e.target.id === 'ueMode') { st.ueMode = e.target.value === 'eq' ? 'eq' : 'ge'; render(); }
+});
 $('filters').addEventListener('click', e => {
   const c = e.target.closest('[data-g]'); if (!c) return;
   const st = tabState(TAB), k = c.dataset.g, v = c.dataset.v;
@@ -353,9 +376,10 @@ $('out').addEventListener('click', async e => {
 });
 $('wbtn').onclick = addWishUrl;
 $('wurl').addEventListener('keydown', e => { if (e.key === 'Enter') addWishUrl(); });
-for (const id of ['syncMenu', 'profMenu']) $(id).firstElementChild.addEventListener('click', e => { e.stopPropagation(); $(id).classList.toggle('open'); });
-document.addEventListener('click', () => { $('syncMenu').classList.remove('open'); $('profMenu').classList.remove('open'); });
+for (const id of ['syncMenu', 'profMenu', 'driveMenu']) $(id).firstElementChild.addEventListener('click', e => { e.stopPropagation(); $(id).classList.toggle('open'); });
+document.addEventListener('click', () => { $('syncMenu').classList.remove('open'); $('profMenu').classList.remove('open'); $('driveMenu').classList.remove('open'); });
 $('profMenu').querySelector('.drop').addEventListener('click', e => e.stopPropagation());
+$('driveMenu').querySelector('.drop').addEventListener('click', e => e.stopPropagation());
 async function runSync(what) {
   $('status').classList.add('busy'); $('status').textContent = tr(what === 'all' ? 'Открываю окно входа…' : 'Обновление…');
   const r = await window.api.sync(what);
@@ -386,15 +410,91 @@ async function reload() {
   USER.wish = Object.assign({ add: {}, meta: {}, hidden: {} }, USER.wish || {});
   CUST = D.custom || { version: 1, items: [] }; if (!Array.isArray(CUST.items)) CUST.items = []; CMAP.clear();
   if (D.profile) {
+    window.LATEST_UE = UE.latest((D.library && D.library.items) || []);
     LIB = buildLibrary(D.library || { items: [] }, D.purchases);
     QX = buildQuixel(D.megascans, D.quixel);
     $('profName').textContent = tr('Аккаунт: {n}', { n: D.profile.name });
     $('autoWish').checked = !!(D.settings || {}).autoWish;
-  } else { LIB = []; QX = []; $('profName').textContent = tr('Не выполнен вход'); }
+  } else { window.LATEST_UE = ''; LIB = []; QX = []; $('profName').textContent = tr('Не выполнен вход'); }
+  if ($('appVer')) $('appVer').textContent = tr('Версия {v}', { v: (D && D.version) || '' });
+  if (D && D.drive) applyDrive(D.drive);
+  if (D && D.shortcut) applyShortcut(D.shortcut);
   setSorts();
   render(true);
 }
-if (window.api.onChanged) window.api.onChanged(async () => { await reload(); toast(tr('Подборки обновлены')); });
+if (window.api.onChanged) window.api.onChanged(async (why) => { await reload(); if (why === 'custom') toast(tr('Подборки обновлены')); });
+
+// ---------- Google Диск ----------
+let lastDriveToast = '';
+function applyDrive(s) {
+  if (!s || !$('driveBtn')) return;
+  const on = !!s.connected;
+  $('driveBtn').textContent = tr('Диск') + (on ? ' ✓' : '');
+  $('driveBtn').classList.toggle('on', on);
+  $('driveState').textContent = !s.mode ? tr('Не подключено') : (s.mode === 'folder' ? tr('Папка Google Диска') : tr('Аккаунт Google'));
+  const when = s.lastSync ? new Date(s.lastSync).toLocaleString(I18N.locale()) : tr('ещё не было');
+  $('driveWhen').textContent = tr('Последняя синхронизация: {t}', { t: when });
+  $('drivePath').hidden = !s.folder;
+  if (s.folder) $('drivePath').textContent = tr('Папка: {p}', { p: s.folder });
+  const err = s.error || s.lastError || '';
+  $('driveErr').hidden = !err;
+  $('driveErr').textContent = err ? tr(err) : '';
+  $('driveAuto').checked = s.auto !== false;
+  if (s.clientId && document.activeElement !== $('driveClientId')) $('driveClientId').value = s.clientId;
+  $('driveSecretHint').hidden = !s.hasSecret;
+  $('driveSyncBtn').disabled = !on || !!s.busy;
+  $('driveOffBtn').disabled = !s.mode;
+  const tell = s.justFinished && (err || s.pulled || s.reason === 'manual' || s.reason === 'connect');
+  if (tell && s.reason !== 'edit') {
+    const key = [s.reason, s.pulled ? 1 : 0, s.pushed ? 1 : 0, err, s.lastSync].join('|');
+    if (key !== lastDriveToast) {
+      lastDriveToast = key;
+      const msg = err ? tr('Ошибка синхронизации: {e}', { e: tr(err) })
+        : s.pulled ? tr('Данные подтянуты из Google Диска')
+        : s.pushed ? tr('Данные отправлены на Google Диск')
+        : tr('Синхронизация завершена');
+      toast(msg);
+    }
+  }
+}
+if (window.api.onDrive) window.api.onDrive(applyDrive);
+$('driveSyncBtn').onclick = async () => { applyDrive(await window.api.driveSync()); };
+$('driveFolderBtn').onclick = async () => { applyDrive(await window.api.drivePickFolder()); };
+$('driveApiBtn').onclick = async () => {
+  $('driveState').textContent = tr('Открыл браузер: войдите в аккаунт Google');
+  applyDrive(await window.api.driveConnectApi({ clientId: $('driveClientId').value, clientSecret: $('driveClientSecret').value }));
+};
+$('driveOffBtn').onclick = async () => {
+  if (!confirm(tr('Отключить Google Диск? Файлы на диске и на компьютере останутся.'))) return;
+  applyDrive(await window.api.driveDisconnect());
+  toast(tr('Google Диск отключён'));
+};
+$('driveAuto').onchange = async (e) => { applyDrive(await window.api.driveSetAuto(e.target.checked)); };
+
+// ---------- ярлык на рабочем столе (Windows) ----------
+function applyShortcut(s) {
+  if (!s || !$('shortcutBtn')) return;
+  const show = !!s.supported;
+  $('shortcutBtn').hidden = !show;
+  if (!show) { if ($('shortcutAsk')) $('shortcutAsk').hidden = true; return; }
+  $('shortcutBtn').textContent = tr(s.exists ? 'Убрать ярлык с рабочего стола' : 'Создать ярлык на рабочем столе');
+  $('shortcutBtn').dataset.exists = s.exists ? '1' : '';
+  if ($('shortcutAsk')) $('shortcutAsk').hidden = !!s.asked;
+}
+if ($('shortcutYes')) $('shortcutYes').onclick = async () => {
+  const r = await window.api.shortcutAnswer(true);
+  applyShortcut(r);
+  if (r && r.error) toast(tr('Не удалось создать ярлык: {e}', { e: tr(r.error) }));
+  else toast(tr('Ярлык создан на рабочем столе'));
+};
+if ($('shortcutNo')) $('shortcutNo').onclick = async () => { applyShortcut(await window.api.shortcutAnswer(false)); };
+if ($('shortcutBtn')) $('shortcutBtn').onclick = async () => {
+  const had = $('shortcutBtn').dataset.exists === '1';
+  const r = await window.api.shortcutToggle();
+  applyShortcut(r);
+  if (r && r.error) toast(tr(had ? 'Не удалось убрать ярлык' : 'Не удалось создать ярлык: {e}', { e: tr(r.error) }));
+  else toast(tr(r && r.exists ? 'Ярлык создан на рабочем столе' : 'Ярлык убран с рабочего стола'));
+};
 // язык интерфейса
 I18N.localizeDom(document.body);
 $('lang').innerHTML = Object.entries(I18N.LANGS).map(([k, v]) => `<option value="${k}"${k === LANG ? ' selected' : ''}>${v}</option>`).join('');
